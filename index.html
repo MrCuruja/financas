@@ -6,7 +6,11 @@
 <meta name="theme-color" content="#ffffff">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<!-- "default", NÃO "black-translucent": com black-translucent o iOS entrega
+     uma web view de altura (tela - safe-area-top) ancorada no topo, deixando
+     uma faixa morta do mesmo tamanho no rodapé, fora do alcance do CSS.
+     O theme-color abaixo pinta a barra de status conforme o tema. -->
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Finanças">
 <meta name="application-name" content="Finanças">
 <link rel="icon" type="image/png" sizes="32x32" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAEp0lEQVR42u1WXYhVVRT+1jr7nDkz997x6jgGoRUl9E/+gT1kx6kehITq4Y7MQ5gPUQSh+CRNcuYG0ouQ9GAQYkIEMfdBI8igcu41ijCEXhq1JNQhUcyfud659/zsvVcPd5q5zozTqEUQs17OYe19vv2tb+39nQ3Mx3z8x0F3jCCgoBw4ralKT8UAkP+5AgICQVYMFrqVg81IJcMKECNXx4j3D/eWauP4syqh5ryegFDGhNQHyveqV3A2XmNtv9+d3ZpWY4AAN+tBLtQZwJ5gKHAqPRX9jxAgggBoATuntwBYDSxKryda19PmGJMCSddccdVcKieCyFF0Q9TmNEWGFRAbrnbEyd5VVU6IJ3EIUBDSt01AAEahQHik1Ozd+8tdwelEx06/Woqt7rXmvI6FAC7g8sWrfvV+1khbMUjotgkQYFEqtWROxwCQCrpQhU5rzTa4LhQsFovQ9E0mDgehKJw5oIKwPHk8B2BAN86fICAhmIqw53tWrc4pdyAS67MQeQrV+snFb8A7PAY4asq3esbNwqONSpF0c3zL5FhxNgXKAQMVq4jfzLa5GyVOAQKyvota/voRzkoNdtqpmio1WR3Dra9+/Lnil69b95oPUQJmMLlJ2ohKlWLnH4AQ0FRigkB5ElKSVJuGMRoAcikpDUfB/r1nELFjGnUsiDb3+V3os5SHjpuc3QxgbLwUQH8QwqkUm+qpmYHIAY2XSuQwzdVWxbKnOOKjP9Dl5WeEa0uIvXXWmoQ40wah7NQv+K+XS0vWNzfOnfwWRKxqy6Gx+OPSNzudPjAl7PouARkIFAB7UwKbSsWkUiRtQSLErccS4/2SGQ1ZWvLikJUErDvzz4byYXs+t0FHtfMCOcwuLARmOoEwZAB48Z2RJ1bulk2+jVzXRNCkGCBLgBDEA+CNL2alWYmA4BHDI2JAHIKqObZGyPwebuMOvBqPJVbI6YXwj14OTLDeNAKF4UcJAK5z50cLO/DpwIo9L5yjTuSTK8YneCCHEp09YVidgEvktpHn+eQBTEDupLXqpJGGFTWaqvpjyJzdpdv0mpxFEpt6o6/c3/EdAT/Fo+YXQL4CgCXDk6pN9Nyw+55bS/f9uOyZ3Pb8Q/Hai5WDL40MftL586FT9/2GX7EGkAqOQ8EHw0KnV6gnGgb244F9e6NcfeV2NbbyQeW2KW3iERMlL5fDfCUIRR15mw4C8hmwwAJAqUTmxnMcCqNIdv2uauCx+4Ht8B+ua8AYHNcODi2Ko2PayKmhne0jQNbiyVp7bj2WrV0QPS3A82T8dY6PLisCa6JSozG27fti9/kgFFUpkoYIgUgmnjMZSWFQnFIvmSC8mHX9zHYWfs3Ntt/NLpBEQFqvaYKtEomBUNbxMu1OuwNiIB7TEJMOWWt3D72V/QIACgVxWittNZ+bOlmhMOiUSr0GAJ56Vxb6nGyEyAZrzBoQ7mHH80EMqyMAuETEw0T8rQV9fmSHdwwAwlC4OACZWukt3IiECoPgUu8k+yAU5bj1u0SpPJnEMaTqLvuXvt5Boy0mQIVe8I1V35mrUBAOqcKgOLPPERWGwv/ynVAIIShsydyKzPMxH7PFnwTSHNKj+utuAAAAAElFTkSuQmCC">
@@ -76,7 +80,7 @@
     --tbl-row:46px;   /* altura da linha na tabela do modo horizontal */
     --t-tbl:14px;     /* texto da tabela do modo horizontal */
     --safe-top:env(safe-area-inset-top,0px);
-    --safe-bot:env(safe-area-inset-bottom,0px);
+    --safe-bot:env(safe-area-inset-bottom,0px);   /* setVPH() pode zerar: ver "tela-curta" */
     /* animação estilo iOS */
     --ease-ios:cubic-bezier(.32,.72,0,1);
     --ease-out:cubic-bezier(.22,1,.36,1);
@@ -922,7 +926,7 @@
 
 <script>
 "use strict";
-const APP_VERSION="2026-09-03 · ajustes iPhone 16 Pro Max v22";
+const APP_VERSION="2026-09-05 · barra de status iOS v23";
 /* =================== Persistência =================== */
 const KEY="termometro_financas_v1";
 let mem=null;
@@ -2084,7 +2088,14 @@ function renderMenu(){
   c.innerHTML=`<div class="scroll" style="padding-top:var(--safe-top)">
     ${account}
     ${sync}
-    <div class="section-title">gerenciar</div>
+    ${(()=>{const d=window.__diagTela?window.__diagTela():null;
+      if(!d||!d.standalone||d.sobra<=8) return "";
+      return `<div class="section-title">tela</div>
+      <div class="card"><div class="empty app-ver">
+        tela ${d.tela} · janela ${d.janela} · sobra <b>${d.sobra}</b><br>
+        safe topo ${d.safe.top} · safe rodapé ${d.safe.bot}
+      </div></div>`;})()}
+  <div class="section-title">gerenciar</div>
     <div class="card">
       <div class="menu-row" id="mBusca">${ic('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4.3-4.3"/>')}Buscar lançamentos<span class="chev">›</span></div>
       <div class="menu-row" id="mCards">${ic('<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>')}Cartões<span class="chev">›</span></div>
@@ -3371,7 +3382,9 @@ function importData(){
 /* tema */
 function applyTheme(){
   document.documentElement.setAttribute("data-theme",state.settings.theme==="dark"?"dark":"light");
-  document.querySelector('meta[name=theme-color]').setAttribute("content",state.settings.theme==="dark"?"#000000":"#ffffff");
+  /* --surface e não --bg: com a barra de status "default" o iOS pinta aquela
+     faixa com o theme-color, e ela encosta no cabeçalho, que é --surface. */
+  document.querySelector('meta[name=theme-color]').setAttribute("content",state.settings.theme==="dark"?"#1c1c1e":"#ffffff");
 }
 window.closeSheet=closeSheet;
 
@@ -3550,9 +3563,44 @@ if(FB_ON){
    verdade e escrevemos em --vph.
    innerHeight, não visualViewport: o teclado encolhe o visualViewport e
    espremeria o app inteiro no meio da digitação. */
+/* Lê env(safe-area-inset-*) já resolvido em px — getComputedStyle devolveria
+   o texto "env(...)", não o número. */
+let _probeSafe=null;
+function safeInsets(){
+  if(!_probeSafe){
+    _probeSafe=document.createElement("div");
+    _probeSafe.style.cssText="position:fixed;left:-9999px;top:0;width:0;visibility:hidden;"+
+      "padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);";
+    document.body.appendChild(_probeSafe);
+  }
+  const cs=getComputedStyle(_probeSafe);
+  return {top:Math.round(parseFloat(cs.paddingTop)||0), bot:Math.round(parseFloat(cs.paddingBottom)||0)};
+}
+function ehStandalone(){
+  return window.navigator.standalone===true ||
+         (window.matchMedia && matchMedia("(display-mode:standalone)").matches);
+}
+/* Quanto da tela sobra abaixo da janela. Em standalone saudável dá ~0.
+   Se der ~safe-area-inset-top, é a web view curta do black-translucent. */
+function sobraDeTela(){
+  if(!ehStandalone() || !window.screen || !screen.height) return 0;
+  const d=Math.round(screen.height - window.innerHeight);
+  return (d>4 && d<260) ? d : 0;
+}
+window.__diagTela=()=>({tela:(window.screen&&screen.height)||0, janela:window.innerHeight,
+  safe:safeInsets(), sobra:sobraDeTela(), standalone:ehStandalone()});
+
 function setVPH(){
   const h=window.innerHeight;
   if(h>0) document.documentElement.style.setProperty("--vph", h+"px");
+  if(!document.body) return;
+  const ins=safeInsets(), sobra=sobraDeTela();
+  /* Se a janela terminar acima do fim da tela E o topo estiver full-bleed, o
+     home indicator já está fora do viewport: reservar --safe-bot para ele
+     seria contar duas vezes e empurra a barra de abas ainda mais para cima. */
+  const duplicado = sobra>=ins.top-4 && ins.top>0 && sobra>8;
+  document.documentElement.style.setProperty("--safe-bot", duplicado?"0px":"");
+  document.body.classList.toggle("tela-curta", sobra>8);
 }
 setVPH();
 /* no iOS a safe area só assenta alguns quadros depois da abertura e nem sempre
