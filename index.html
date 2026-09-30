@@ -929,11 +929,11 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%;}
 body{background:var(--bg);line-height:1.35;}
 body,button,input,select{font-variant-numeric:tabular-nums;}
 button,[role="button"],select{touch-action:manipulation;}
-button:focus-visible,[role="button"]:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{
-  outline:3px solid var(--accent);outline-offset:3px;
+:is(button,a[href],[role="button"],input,select,textarea,[tabindex]):focus{outline:none;}
+:root[data-focus-input="keyboard"] :is(button,a[href],[role="button"],input,select,textarea,[tabindex]):focus-visible{
+  outline:2px solid var(--txt-2);outline-offset:3px;
 }
 input,select{scroll-margin:80px 0 100px;}
-.field input:focus,.field select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);}
 #app{max-width:540px;padding-left:var(--safe-left);padding-right:var(--safe-right);}
 #header{background:var(--bg);}
 .view-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:14px;padding:calc(var(--safe-top) + 18px) 22px 8px;}
@@ -1190,7 +1190,7 @@ body.keyboard-open .login-screen{min-height:var(--vv-height,100dvh);}
 <script>
 
 "use strict";
-const APP_VERSION="2026-09-13 · interface adaptável v25";
+const APP_VERSION="2026-09-30 · ajustes de foco v26";
 /* =================== Persistência =================== */
 const KEY="termometro_financas_v1";
 let mem=null;
@@ -4545,7 +4545,10 @@ renderMenu=function(){
   let activeOverlay = null;
   let lastTrigger = null;
   let lastFocus = null;
-  doc.addEventListener('pointerdown', event => { lastTrigger = event.target.closest('button,[role="button"],[tabindex]') || event.target; }, true);
+  doc.addEventListener('pointerdown', event => {
+    root.dataset.focusInput = 'pointer';
+    lastTrigger = event.target.closest('button,[role="button"],[tabindex]') || event.target;
+  }, true);
   doc.addEventListener('focusin', event => { lastFocus = event.target; });
   const visible = element => !!element && !element.hidden && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden';
   const focusable = element => [...element.querySelectorAll('button,a[href],input,select,textarea,[tabindex]')].filter(item => item.tabIndex >= 0 && !item.disabled && !item.closest('[inert]') && visible(item));
@@ -4624,6 +4627,7 @@ renderMenu=function(){
     return true;
   }
   doc.addEventListener('keydown', event => {
+    if (event.key === 'Tab') root.dataset.focusInput = 'keyboard';
     const target = event.target;
     if (event.key === 'Escape' && dismissOverlay()) { event.preventDefault(); event.stopPropagation(); return; }
     if (event.key === 'Tab' && activeOverlay?.getAttribute('aria-modal') === 'true') {
