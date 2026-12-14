@@ -89,15 +89,18 @@ exports.reviewBankTransactions=onCall({region:"us-central1",secrets:[owner],maxI
  if(snap.size>2000) throw new HttpsError("resource-exhausted","Limite da revisão inicial atingido.");
  const rows=snap.docs.map(d=>({...d.data(),key:d.id}));
  const pairs=candidates(rows);
+ const accountSnap=await ref.collection("accounts").limit(101).get();
+ if(accountSnap.size>100) throw new HttpsError("resource-exhausted","Limite de contas atingido.");
+ const accountRows=accountSnap.docs.map(d=>{const a=d.data();return {key:d.id,name:a.name,type:a.type,balance:a.balance??null,currencyCode:a.currencyCode??null};});
  const categories=new Map();
  let reviewCount=0;
  const reviewRows=rows.map(r=>{
    const c=classify(r);
    categories.set(c.suggestedCategory,(categories.get(c.suggestedCategory)||0)+1);
    if(c.review)reviewCount++;
-   return {key:r.key,date:r.date,description:r.description,amount:r.amount,currencyCode:r.currencyCode,accountType:r.accountType,...c};
+   return {key:r.key,date:r.date,description:r.description,amount:r.amount,currencyCode:r.currencyCode,accountType:r.accountType,accountKey:r.accountKey,type:r.type,status:r.status,...c};
  });
  const end=await ref.get();
  if(end.data()?.importStatus!=="complete"||end.data()?.lastImportAttemptMs>=now) throw new HttpsError("aborted","Importação simultânea; repita a revisão.");
- return {count:rows.length,reviewCount,categories:[...categories].map(([name,count])=>({name,count})),pairs:pairs.slice(0,100),pairCount:pairs.length,rows:reviewRows};
+ return {accounts:accountRows,lastImportCompletedMs:end.data()?.lastImportCompletedMs??null,count:rows.length,reviewCount,categories:[...categories].map(([name,count])=>({name,count})),pairs:pairs.slice(0,100),pairCount:pairs.length,rows:reviewRows};
 });
