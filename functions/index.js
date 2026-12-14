@@ -89,6 +89,9 @@ exports.reviewBankTransactions=onCall({region:"us-central1",secrets:[owner],maxI
  if(snap.size>2000) throw new HttpsError("resource-exhausted","Limite da revisão inicial atingido.");
  const rows=snap.docs.map(d=>({...d.data(),key:d.id}));
  const pairs=candidates(rows);
+ const decisions=await ref.collection("reviews").limit(2001).get();
+ if(decisions.size>2000) throw new HttpsError("resource-exhausted","Limite de revisões atingido.");
+ const decisionMap=new Map(decisions.docs.map(d=>[d.id,d.data()]));
  const accountSnap=await ref.collection("accounts").limit(101).get();
  if(accountSnap.size>100) throw new HttpsError("resource-exhausted","Limite de contas atingido.");
  const accountRows=accountSnap.docs.map(d=>{const a=d.data();return {key:d.id,name:a.name,type:a.type,balance:a.balance??null,currencyCode:a.currencyCode??null};});
@@ -96,11 +99,56 @@ exports.reviewBankTransactions=onCall({region:"us-central1",secrets:[owner],maxI
  let reviewCount=0;
  const reviewRows=rows.map(r=>{
    const c=classify(r);
+   const decision=decisionMap.get(r.key);
+   if(decision?.category) c.suggestedCategory=decision.category;
+   if(decision?.resolution==="keep"||decision?.resolution==="card_payment"||decision?.resolution==="internal_transfer"){c.review=null;c.excluded=decision.resolution!=="keep";}
    categories.set(c.suggestedCategory,(categories.get(c.suggestedCategory)||0)+1);
    if(c.review)reviewCount++;
-   return {key:r.key,date:r.date,description:r.description,amount:r.amount,currencyCode:r.currencyCode,accountType:r.accountType,accountKey:r.accountKey,type:r.type,status:r.status,...c};
+   return {key:r.key,date:r.date,description:r.description,amount:r.amount,currencyCode:r.currencyCode,accountType:r.accountType,accountKey:r.accountKey,type:r.type,status:r.status,resolution:decision?.resolution||null,partner:decision?.partner||null,...c};
  });
  const end=await ref.get();
  if(end.data()?.importStatus!=="complete"||end.data()?.lastImportAttemptMs>=now) throw new HttpsError("aborted","Importação simultânea; repita a revisão.");
  return {accounts:accountRows,lastImportCompletedMs:end.data()?.lastImportCompletedMs??null,count:rows.length,reviewCount,categories:[...categories].map(([name,count])=>({name,count})),pairs:pairs.slice(0,100),pairCount:pairs.length,rows:reviewRows};
+});
+
+const allowedCategories=new Set(["Compras","Transporte","Saúde","Supermercado","Alimentação","Serviços","Assinaturas","Moradia","Transferências e PIX","Pagamentos de faturas","Tarifas e impostos financeiros","Telecomunicações","Salário","Outras receitas","Educação","Lazer","Outros","A classificar"]);
+exports.saveTransactionReview=onCall({region:"us-central1",secrets:[owner],maxInstances:1,minInstances:0,concurrency:1,timeoutSeconds:30},async req=>{
+ if(!req.auth||req.auth.uid!==owner.value().trim()) throw new HttpsError("permission-denied","Acesso restrito");
+ const {key,action,category,partner}=req.data||{};
+ const validKey=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+ if(!validKey(key)||!["category","keep","card_payment","pair","reset"].includes(action)) throw new HttpsError("invalid-argument","Revisão inválida.");
+ if(action==="category"&&!allowedCategories.has(category)) throw new HttpsError("invalid-argument","Categoria inválida.");
+ if(action==="pair"&&(!validKey(partner)||partner===key)) throw new HttpsError("invalid-argument","Par inválido.");
+ const db=getFirestore(),ref=db.collection("finance_v2").doc(req.auth.uid),reviews=ref.collection("reviews"),transactions=ref.collection("transactions");
+ await db.runTransaction(async tx=>{
+   const root=await tx.get(ref);
+   if(root.data()?.importStatus!=="complete") throw new HttpsError("failed-precondition","Aguarde a importação.");
+   const source=await tx.get(transactions.doc(key)),saved=await tx.get(reviews.doc(key));
+   if(!source.exists) throw new HttpsError("not-found","Movimentação não encontrada.");
+   const current=saved.data()||{}, row={...source.data(),key};
+   let other=null,otherSaved=null;
+   if(action==="pair"){
+     other=await tx.get(transactions.doc(partner));otherSaved=await tx.get(reviews.doc(partner));
+     if(!other.exists||!candidates([row,{...other.data(),key:partner}]).length) throw new HttpsError("failed-precondition","Par não corresponde à sugestão.");
+     if(current.resolution||otherSaved.data()?.resolution) throw new HttpsError("failed-precondition","Desfaça a revisão anterior antes de conciliar.");
+   }
+   if(action==="reset"&&current.partner){
+     otherSaved=await tx.get(reviews.doc(current.partner));
+     if(otherSaved.data()?.partner!==key) throw new HttpsError("failed-precondition","Par inconsistente.");
+   }
+   const updatedAtMs=Date.now();
+   if(action==="category") tx.set(reviews.doc(key),{category,updatedAtMs},{merge:true});
+   else if(action==="pair"){
+     tx.set(reviews.doc(key),{resolution:"internal_transfer",partner,updatedAtMs},{merge:true});
+     tx.set(reviews.doc(partner),{resolution:"internal_transfer",partner:key,updatedAtMs},{merge:true});
+   }else if(action==="reset"){
+     tx.delete(reviews.doc(key));
+     if(current.partner)tx.set(reviews.doc(current.partner),{resolution:null,partner:null,updatedAtMs},{merge:true});
+   }else{
+     if(current.partner) throw new HttpsError("failed-precondition","Desfaça o par primeiro.");
+     if(action==="card_payment"&&classify(row).review!=="possible_card_payment") throw new HttpsError("failed-precondition","Movimentação não sinalizada como fatura.");
+     tx.set(reviews.doc(key),{resolution:action,partner:null,updatedAtMs},{merge:true});
+   }
+ });
+ return {ok:true};
 });
