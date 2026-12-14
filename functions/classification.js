@@ -8,14 +8,17 @@ const rules=[
  ["Assinaturas",/\b(netflix|spotify|youtube premium|icloud|google one)\b/],
  ["Moradia",/\b(condominio|aluguel|energia eletrica|saneamento)\b/]
 ];
+const categoryMap=new Map(Object.entries({
+ "credit card payment":"Pagamentos de faturas","online shopping":"Compras","shopping":"Compras","electronics":"Compras","taxi and ride-hailing":"Transporte","gas stations":"Transporte","automotive":"Transporte","transfer - pix":"Transferências e PIX","same person transfer":"Transferências e PIX","groceries":"Supermercado","services":"Serviços","digital services":"Assinaturas","eating out":"Alimentação","tax on financial operations":"Tarifas e impostos financeiros","telecommunications":"Telecomunicações","pharmacy":"Saúde"
+}));
 function classify(t){
  const desc=norm(t.description), cat=norm(t.category);
  const text=desc+" "+cat;
  let review=null;
- if(/pagamento.{0,20}fatura|pagamento.{0,20}cartao|fatura.{0,20}pagamento/.test(text)) review="possible_card_payment";
- else if(/transferencia|\bpix\b|\bted\b/.test(text)) review="possible_transfer";
+ if(cat==="credit card payment"||/pagamento.{0,20}fatura|pagamento.{0,20}cartao|fatura.{0,20}pagamento/.test(text)) review="possible_card_payment";
+ else if(cat==="same person transfer"||cat==="transfer - pix"||/transferencia|\bpix\b|\bted\b/.test(text)) review="possible_transfer";
  const matched=rules.find(([,rx])=>rx.test(text));
- return {suggestedCategory:matched?.[0]|| (typeof t.category==="string"&&t.category.trim()?t.category:"A classificar"),review,excluded:false};
+ return {suggestedCategory:categoryMap.get(cat)||matched?.[0]||"A classificar",review,excluded:false};
 }
 function candidates(rows){
  const result=[];
