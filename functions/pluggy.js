@@ -19,4 +19,22 @@ async function accounts(key,itemId) {
   if (!Array.isArray(data.results)) throw new Error("Invalid accounts response");
   return data.results;
 }
-module.exports={authenticate,parseItems,accounts};
+async function transactions(key,accountId,from,read=request) {
+  const all=new Map(), seen=new Set();
+  let after=null;
+  for(let page=0;page<20;page++){
+    const q=new URLSearchParams({accountId,dateFrom:from});
+    if(after) q.set("after",after);
+    const data=await read("/v2/transactions?"+q,{headers:{"X-API-KEY":key}});
+    if(!Array.isArray(data.results)||!("next" in data)) throw new Error("Invalid transactions response");
+    for(const t of data.results){
+      if(typeof t.id!=="string"||!t.id||t.accountId!==accountId) throw new Error("Invalid transaction");
+      all.set(t.id,t);
+    }
+    if(data.next===null) return [...all.values()];
+    if(typeof data.next!=="string"||!data.next||seen.has(data.next)) throw new Error("Invalid cursor");
+    seen.add(data.next);after=data.next;
+  }
+  throw new Error("Page limit exceeded");
+}
+module.exports={authenticate,parseItems,accounts,transactions};
