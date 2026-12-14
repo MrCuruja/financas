@@ -73,3 +73,31 @@ exports.importBankTransactions=onCall({region:"us-central1",secrets:[clientId,cl
     throw new HttpsError("unavailable","Importação incompleta. Alguns registros podem ter sido salvos; repita após dez minutos.");
   }
 });
+
+const {classify,candidates}=require("./classification");
+exports.reviewBankTransactions=onCall({region:"us-central1",secrets:[owner],maxInstances:1,minInstances:0,concurrency:1,timeoutSeconds:120},async req=>{
+ if(!req.auth||req.auth.uid!==owner.value().trim()) throw new HttpsError("permission-denied","Acesso restrito");
+ const db=getFirestore(),ref=db.collection("finance_v2").doc(req.auth.uid);
+ const now=Date.now();
+ await db.runTransaction(async tx=>{
+   const snap=await tx.get(ref);
+   if(snap.data()?.importStatus!=="complete") throw new HttpsError("failed-precondition","Conclua a importação primeiro.");
+   if(now-(snap.data()?.lastReviewAttemptMs||0)<60000) throw new HttpsError("resource-exhausted","Aguarde um minuto.");
+   tx.set(ref,{lastReviewAttemptMs:now},{merge:true});
+ });
+ const snap=await ref.collection("transactions").limit(2001).get();
+ if(snap.size>2000) throw new HttpsError("resource-exhausted","Limite da revisão inicial atingido.");
+ const rows=snap.docs.map(d=>({...d.data(),key:d.id}));
+ const pairs=candidates(rows);
+ const categories=new Map();
+ let reviewCount=0;
+ const reviewRows=rows.map(r=>{
+   const c=classify(r);
+   categories.set(c.suggestedCategory,(categories.get(c.suggestedCategory)||0)+1);
+   if(c.review)reviewCount++;
+   return {key:r.key,date:r.date,description:r.description,amount:r.amount,currencyCode:r.currencyCode,accountType:r.accountType,...c};
+ });
+ const end=await ref.get();
+ if(end.data()?.importStatus!=="complete"||end.data()?.lastImportAttemptMs>=now) throw new HttpsError("aborted","Importação simultânea; repita a revisão.");
+ return {count:rows.length,reviewCount,categories:[...categories].map(([name,count])=>({name,count})),pairs:pairs.slice(0,100),pairCount:pairs.length,rows:reviewRows};
+});
