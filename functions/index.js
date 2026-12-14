@@ -108,19 +108,14 @@ exports.reviewBankTransactions=onCall({region:"us-central1",secrets:[owner],maxI
  return {accounts:accountRows,lastImportCompletedMs:end.data()?.lastImportCompletedMs??null,count:rows.length,reviewCount,categories:[...categories].map(([name,count])=>({name,count})),pairs:pairs.slice(0,100),pairCount:pairs.length,rows:reviewRows};
 });
 
-function reviewFields(row,decision={}){
- const c=classify(row);
- if(decision.category)c.suggestedCategory=decision.category;
- if(["keep","card_payment","internal_transfer"].includes(decision.resolution)){c.review=null;c.excluded=decision.resolution!=="keep";}
- return {key:row.key,resolution:decision.resolution||null,partner:decision.partner||null,...c};
-}
+const {reviewFields,canComplete,completeReview}=require("./review-state");
 const allowedCategories=new Set(["Compras","Transporte","Saúde","Supermercado","Alimentação","Serviços","Assinaturas","Moradia","Transferências e PIX","Pagamentos de faturas","Tarifas e impostos financeiros","Telecomunicações","Salário","Outras receitas","Educação","Lazer","Outros","A classificar"]);
 exports.saveTransactionReview=onCall({region:"us-central1",secrets:[owner],maxInstances:1,minInstances:0,concurrency:1,timeoutSeconds:30},async req=>{
  if(!req.auth||req.auth.uid!==owner.value().trim()) throw new HttpsError("permission-denied","Acesso restrito");
  const {key,action,category,partner}=req.data||{};
  const validKey=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
- if(!validKey(key)||!["category","keep","card_payment","pair","reset"].includes(action)) throw new HttpsError("invalid-argument","Revisão inválida.");
- if(action==="category"&&!allowedCategories.has(category)) throw new HttpsError("invalid-argument","Categoria inválida.");
+ if(!validKey(key)||!["category","complete","keep","card_payment","pair","reset"].includes(action)) throw new HttpsError("invalid-argument","Revisão inválida.");
+ if(["category","complete"].includes(action)&&!allowedCategories.has(category)) throw new HttpsError("invalid-argument","Categoria inválida.");
  if(action==="pair"&&(!validKey(partner)||partner===key)) throw new HttpsError("invalid-argument","Par inválido.");
  const db=getFirestore(),ref=db.collection("finance_v2").doc(req.auth.uid),reviews=ref.collection("reviews"),transactions=ref.collection("transactions");
  const updates=await db.runTransaction(async tx=>{
@@ -147,6 +142,10 @@ exports.saveTransactionReview=onCall({region:"us-central1",secrets:[owner],maxIn
      changes.push(reviewFields({...original,key:id},next));
    };
    if(action==="category") write(key,row,{...current,category});
+   else if(action==="complete"){
+     if(!canComplete(current)) throw new HttpsError("failed-precondition","Desfaça a conciliação anterior primeiro.");
+     write(key,row,completeReview(current,category));
+   }
    else if(action==="pair"){
      write(key,row,{...current,resolution:"internal_transfer",partner});
      write(partner,other.data(),{...otherSaved.data(),resolution:"internal_transfer",partner:key});
