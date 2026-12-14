@@ -96,19 +96,24 @@ exports.reviewBankTransactions=onCall({region:"us-central1",secrets:[owner],maxI
  if(accountSnap.size>100) throw new HttpsError("resource-exhausted","Limite de contas atingido.");
  const accountRows=accountSnap.docs.map(d=>{const a=d.data();return {key:d.id,name:a.name,type:a.type,balance:a.balance??null,currencyCode:a.currencyCode??null};});
  const categories=new Map();
- let reviewCount=0;
- const reviewRows=rows.map(r=>{
+ const prepared=rows.map(r=>{
    const c=reviewFields(r,decisionMap.get(r.key));
-   categories.set(c.suggestedCategory,(categories.get(c.suggestedCategory)||0)+1);
-   if(c.review)reviewCount++;
    return {key:r.key,date:r.date,description:r.description,amount:r.amount,currencyCode:r.currencyCode,accountType:r.accountType,accountKey:r.accountKey,type:r.type,status:r.status,...c};
  });
+ const rules=learn(prepared);
+ const reviewRows=prepared.map(r=>applyLearning(r,rules));
+ let reviewCount=0;
+ for(const r of reviewRows){
+   categories.set(r.suggestedCategory,(categories.get(r.suggestedCategory)||0)+1);
+   if(r.review)reviewCount++;
+ }
  const end=await ref.get();
  if(end.data()?.importStatus!=="complete"||end.data()?.lastImportAttemptMs>=now) throw new HttpsError("aborted","Importação simultânea; repita a revisão.");
- return {accounts:accountRows,lastImportCompletedMs:end.data()?.lastImportCompletedMs??null,count:rows.length,reviewCount,categories:[...categories].map(([name,count])=>({name,count})),pairs:pairs.slice(0,100),pairCount:pairs.length,rows:reviewRows};
+ return {accounts:accountRows,lastImportCompletedMs:end.data()?.lastImportCompletedMs??null,count:rows.length,reviewCount,learningRuleCount:rules.size,learnedCount:reviewRows.filter(r=>r.categorySource==="learned").length,categories:[...categories].map(([name,count])=>({name,count})),pairs:pairs.slice(0,100),pairCount:pairs.length,rows:reviewRows};
 });
 
 const {reviewFields,canComplete,completeReview}=require("./review-state");
+const {learn,applyLearning}=require("./category-learning");
 const allowedCategories=new Set(["Compras","Transporte","Saúde","Supermercado","Alimentação","Serviços","Assinaturas","Moradia","Transferências e PIX","Pagamentos de faturas","Tarifas e impostos financeiros","Telecomunicações","Salário","Outras receitas","Educação","Lazer","Outros","A classificar"]);
 exports.saveTransactionReview=onCall({region:"us-central1",secrets:[owner],maxInstances:1,minInstances:0,concurrency:1,timeoutSeconds:30},async req=>{
  if(!req.auth||req.auth.uid!==owner.value().trim()) throw new HttpsError("permission-denied","Acesso restrito");
