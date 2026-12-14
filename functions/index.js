@@ -98,19 +98,22 @@ exports.reviewBankTransactions=onCall({region:"us-central1",secrets:[owner],maxI
  const categories=new Map();
  let reviewCount=0;
  const reviewRows=rows.map(r=>{
-   const c=classify(r);
-   const decision=decisionMap.get(r.key);
-   if(decision?.category) c.suggestedCategory=decision.category;
-   if(decision?.resolution==="keep"||decision?.resolution==="card_payment"||decision?.resolution==="internal_transfer"){c.review=null;c.excluded=decision.resolution!=="keep";}
+   const c=reviewFields(r,decisionMap.get(r.key));
    categories.set(c.suggestedCategory,(categories.get(c.suggestedCategory)||0)+1);
    if(c.review)reviewCount++;
-   return {key:r.key,date:r.date,description:r.description,amount:r.amount,currencyCode:r.currencyCode,accountType:r.accountType,accountKey:r.accountKey,type:r.type,status:r.status,resolution:decision?.resolution||null,partner:decision?.partner||null,...c};
+   return {key:r.key,date:r.date,description:r.description,amount:r.amount,currencyCode:r.currencyCode,accountType:r.accountType,accountKey:r.accountKey,type:r.type,status:r.status,...c};
  });
  const end=await ref.get();
  if(end.data()?.importStatus!=="complete"||end.data()?.lastImportAttemptMs>=now) throw new HttpsError("aborted","Importação simultânea; repita a revisão.");
  return {accounts:accountRows,lastImportCompletedMs:end.data()?.lastImportCompletedMs??null,count:rows.length,reviewCount,categories:[...categories].map(([name,count])=>({name,count})),pairs:pairs.slice(0,100),pairCount:pairs.length,rows:reviewRows};
 });
 
+function reviewFields(row,decision={}){
+ const c=classify(row);
+ if(decision.category)c.suggestedCategory=decision.category;
+ if(["keep","card_payment","internal_transfer"].includes(decision.resolution)){c.review=null;c.excluded=decision.resolution!=="keep";}
+ return {key:row.key,resolution:decision.resolution||null,partner:decision.partner||null,...c};
+}
 const allowedCategories=new Set(["Compras","Transporte","Saúde","Supermercado","Alimentação","Serviços","Assinaturas","Moradia","Transferências e PIX","Pagamentos de faturas","Tarifas e impostos financeiros","Telecomunicações","Salário","Outras receitas","Educação","Lazer","Outros","A classificar"]);
 exports.saveTransactionReview=onCall({region:"us-central1",secrets:[owner],maxInstances:1,minInstances:0,concurrency:1,timeoutSeconds:30},async req=>{
  if(!req.auth||req.auth.uid!==owner.value().trim()) throw new HttpsError("permission-denied","Acesso restrito");
@@ -120,7 +123,7 @@ exports.saveTransactionReview=onCall({region:"us-central1",secrets:[owner],maxIn
  if(action==="category"&&!allowedCategories.has(category)) throw new HttpsError("invalid-argument","Categoria inválida.");
  if(action==="pair"&&(!validKey(partner)||partner===key)) throw new HttpsError("invalid-argument","Par inválido.");
  const db=getFirestore(),ref=db.collection("finance_v2").doc(req.auth.uid),reviews=ref.collection("reviews"),transactions=ref.collection("transactions");
- await db.runTransaction(async tx=>{
+ const updates=await db.runTransaction(async tx=>{
    const root=await tx.get(ref);
    if(root.data()?.importStatus!=="complete") throw new HttpsError("failed-precondition","Aguarde a importação.");
    const source=await tx.get(transactions.doc(key)),saved=await tx.get(reviews.doc(key));
@@ -134,21 +137,29 @@ exports.saveTransactionReview=onCall({region:"us-central1",secrets:[owner],maxIn
    }
    if(action==="reset"&&current.partner){
      otherSaved=await tx.get(reviews.doc(current.partner));
-     if(otherSaved.data()?.partner!==key) throw new HttpsError("failed-precondition","Par inconsistente.");
+     other=await tx.get(transactions.doc(current.partner));
+     if(!other.exists||otherSaved.data()?.partner!==key) throw new HttpsError("failed-precondition","Par inconsistente.");
    }
    const updatedAtMs=Date.now();
-   if(action==="category") tx.set(reviews.doc(key),{category,updatedAtMs},{merge:true});
+   const changes=[];
+   const write=(id,original,next)=>{
+     tx.set(reviews.doc(id),{...next,updatedAtMs});
+     changes.push(reviewFields({...original,key:id},next));
+   };
+   if(action==="category") write(key,row,{...current,category});
    else if(action==="pair"){
-     tx.set(reviews.doc(key),{resolution:"internal_transfer",partner,updatedAtMs},{merge:true});
-     tx.set(reviews.doc(partner),{resolution:"internal_transfer",partner:key,updatedAtMs},{merge:true});
+     write(key,row,{...current,resolution:"internal_transfer",partner});
+     write(partner,other.data(),{...otherSaved.data(),resolution:"internal_transfer",partner:key});
    }else if(action==="reset"){
-     tx.delete(reviews.doc(key));
-     if(current.partner)tx.set(reviews.doc(current.partner),{resolution:null,partner:null,updatedAtMs},{merge:true});
+     // Undo reconciliation without losing a manually chosen category.
+     write(key,row,{...current,resolution:null,partner:null});
+     if(current.partner)write(current.partner,other.data(),{...otherSaved.data(),resolution:null,partner:null});
    }else{
      if(current.partner) throw new HttpsError("failed-precondition","Desfaça o par primeiro.");
      if(action==="card_payment"&&classify(row).review!=="possible_card_payment") throw new HttpsError("failed-precondition","Movimentação não sinalizada como fatura.");
-     tx.set(reviews.doc(key),{resolution:action,partner:null,updatedAtMs},{merge:true});
+     write(key,row,{...current,resolution:action,partner:null});
    }
+   return changes;
  });
- return {ok:true};
+ return {ok:true,updates};
 });
