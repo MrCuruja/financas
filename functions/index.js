@@ -35,14 +35,17 @@ const {transactions}=require("./pluggy");
 const {createHash}=require("node:crypto");
 const docKey=(...parts)=>createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const START="2026-12-01";
-exports.importBankTransactions=onCall({region:"us-central1",secrets:[clientId,clientSecret,itemIds,owner],maxInstances:1,minInstances:0,concurrency:1,timeoutSeconds:540},async req=>{
-  if(!req.auth||req.auth.uid!==owner.value().trim()) throw new HttpsError("permission-denied","Acesso restrito");
-  const db=getFirestore(), ref=db.collection("finance_v2").doc(req.auth.uid);
+const {onSchedule}=require("firebase-functions/v2/scheduler");
+const {logger}=require("firebase-functions");
+const {importIsCoolingDown}=require("./sync-policy");
+const importOptions={region:"us-central1",secrets:[clientId,clientSecret,itemIds,owner],maxInstances:1,minInstances:0,concurrency:1,timeoutSeconds:540};
+async function runBankImport(uid,source){
+  const db=getFirestore(), ref=db.collection("finance_v2").doc(uid);
   const now=Date.now();
   await db.runTransaction(async tx=>{
     const snap=await tx.get(ref);
-    if(now-(snap.data()?.lastImportAttemptMs||0)<600000) throw new HttpsError("resource-exhausted","Aguarde dez minutos");
-    tx.set(ref,{lastImportAttemptMs:now,importStatus:"running"},{merge:true});
+    if(importIsCoolingDown(snap.data(),now)) throw new HttpsError("resource-exhausted","Aguarde dez minutos");
+    tx.set(ref,{lastImportAttemptMs:now,importStatus:"running",lastImportAttemptSource:source},{merge:true});
   });
   let count=0,accountCount=0;
   try {
@@ -66,11 +69,30 @@ exports.importBankTransactions=onCall({region:"us-central1",secrets:[clientId,cl
         count+=rows.length;accountCount++;
       }
     }
-    await ref.set({importStatus:"complete",lastImportCompletedMs:Date.now(),lastImportCount:count},{merge:true});
+    await ref.set({importStatus:"complete",lastImportCompletedMs:Date.now(),lastImportCount:count,lastImportSource:source},{merge:true});
     return {accounts:accountCount,transactions:count,from:START};
   }catch(e){
     await ref.set({importStatus:"failed"},{merge:true});
     throw new HttpsError("unavailable","Importação incompleta. Alguns registros podem ter sido salvos; repita após dez minutos.");
+  }
+}
+exports.importBankTransactions=onCall(importOptions,async req=>{
+  if(!req.auth||req.auth.uid!==owner.value().trim()) throw new HttpsError("permission-denied","Acesso restrito");
+  return runBankImport(req.auth.uid,"manual");
+});
+exports.syncBankTransactionsDaily=onSchedule({...importOptions,schedule:"0 6 * * *",timeZone:"America/Maceio",retryCount:0},async ()=>{
+  const uid=owner.value().trim();
+  if(!uid||uid.includes("/")) throw new Error("Invalid configured owner");
+  try {
+    const result=await runBankImport(uid,"scheduled");
+    logger.info("Daily bank import completed",{accounts:result.accounts,transactions:result.transactions});
+  }catch(e){
+    if(e instanceof HttpsError&&e.code==="resource-exhausted"){
+      logger.info("Daily bank import skipped: shared import cooldown");
+      return;
+    }
+    logger.error("Daily bank import failed");
+    throw new Error("Daily bank import failed");
   }
 });
 
@@ -109,7 +131,7 @@ exports.reviewBankTransactions=onCall({region:"us-central1",secrets:[owner],maxI
  }
  const end=await ref.get();
  if(end.data()?.importStatus!=="complete"||end.data()?.lastImportAttemptMs>=now) throw new HttpsError("aborted","Importação simultânea; repita a revisão.");
- return {accounts:accountRows,lastImportCompletedMs:end.data()?.lastImportCompletedMs??null,count:rows.length,reviewCount,learningRuleCount:rules.size,learnedCount:reviewRows.filter(r=>r.categorySource==="learned").length,categories:[...categories].map(([name,count])=>({name,count})),pairs:pairs.slice(0,100),pairCount:pairs.length,rows:reviewRows};
+ return {accounts:accountRows,lastImportCompletedMs:end.data()?.lastImportCompletedMs??null,lastImportSource:end.data()?.lastImportSource??null,count:rows.length,reviewCount,learningRuleCount:rules.size,learnedCount:reviewRows.filter(r=>r.categorySource==="learned").length,categories:[...categories].map(([name,count])=>({name,count})),pairs:pairs.slice(0,100),pairCount:pairs.length,rows:reviewRows};
 });
 
 const {reviewFields,canComplete,completeReview}=require("./review-state");
