@@ -44,7 +44,7 @@ async function refreshConnection(key,id){
   async function call(method){
     const res=await fetch(url,{method,headers:{"X-API-KEY":key,"Content-Type":"application/json"},
       body:method==="PATCH"?"{}":undefined,redirect:"error",signal:AbortSignal.timeout(15000)});
-    if(!res.ok) throw Error("Refresh unavailable");
+    if(!res.ok) throw Object.assign(Error("Refresh unavailable"),{http:res.status});
     return res.json();
   }
   try{
@@ -56,9 +56,14 @@ async function refreshConnection(key,id){
       state=await call("GET");
     }
     const stamp=Date.parse(state.lastUpdatedAt);
-    if(state.status==="UPDATED" && Number.isFinite(stamp) && stamp>(Date.parse(before.lastUpdatedAt)||0)) return stamp;
-  }catch{ /* Keep importing the available snapshot with a visible warning. */ }
-  return null;
+    if(state.executionStatus==="PARTIAL_SUCCESS") return {syncNote:"Coleta parcial na Pluggy"};
+    if(state.status==="UPDATING") return {syncNote:"Sincronização ainda em andamento"};
+    if(["WAITING_USER_INPUT","LOGIN_ERROR"].includes(state.status)) return {syncNote:"Verifique a autenticação da conexão"};
+    if(state.status==="UPDATED" && state.executionStatus==="SUCCESS" && Number.isFinite(stamp) && stamp>(Date.parse(before.lastUpdatedAt)||0)) return {connectionMs:stamp,syncNote:"Sincronização concluída"};
+    return {syncNote:"Sem confirmação de nova coleta"};
+  }catch(e){
+    return {syncNote:e.http?"Consulta recusada pela Pluggy (HTTP "+e.http+")":"Sem resposta da Pluggy"};
+  }
 }
 async function runBankImport(uid,source){
   const db=getFirestore(), ref=db.collection("finance_v2").doc(uid);
@@ -87,7 +92,7 @@ async function runBankImport(uid,source){
           for(const row of rows.slice(i,i+400)) batch.set(ref.collection("transactions").doc(docKey(accountKey,row.id)),row,{merge:true});
           await batch.commit();
         }
-        await ref.collection("accounts").doc(accountKey).set({name:typeof a.name==="string"?a.name.slice(0,150):"",type:a.type,subtype:a.subtype||null,connectionMs:stamps.get(item),balance:Number.isFinite(a.balance)?a.balance:null,currencyCode:a.currencyCode||null,updatedAtMs:Date.now()},{merge:true});
+        await ref.collection("accounts").doc(accountKey).set({name:typeof a.name==="string"?a.name.slice(0,150):"",type:a.type,subtype:a.subtype||null,connectionMs:stamps.get(item).connectionMs??null,syncNote:stamps.get(item).syncNote,providerMs:Date.parse(a.updatedAt)||null,receivedDays:[...new Set(rows.map(r=>r.date.slice(0,10)))].sort(),balance:Number.isFinite(a.balance)?a.balance:null,currencyCode:a.currencyCode||null,updatedAtMs:Date.now()},{merge:true});
         count+=rows.length;accountCount++;
       }
     }
@@ -138,7 +143,7 @@ exports.reviewBankTransactions=onCall({region:"us-central1",secrets:[owner],maxI
  const decisionMap=new Map(decisions.docs.map(d=>[d.id,d.data()]));
  const accountSnap=await ref.collection("accounts").limit(101).get();
  if(accountSnap.size>100) throw new HttpsError("resource-exhausted","Limite de contas atingido.");
- const accountRows=accountSnap.docs.map(d=>{const a=d.data();return {key:d.id,name:a.name,type:a.type,connectionMs:a.connectionMs??null,balance:a.balance??null,currencyCode:a.currencyCode??null};});
+ const accountRows=accountSnap.docs.map(d=>{const a=d.data();return {key:d.id,name:a.name,type:a.type,connectionMs:a.connectionMs??null,syncNote:a.syncNote??null,providerMs:a.providerMs??null,receivedDays:a.receivedDays??[],balance:a.balance??null,currencyCode:a.currencyCode??null};});
  const categories=new Map();
  const prepared=rows.map(r=>{
    const c=reviewFields(r,decisionMap.get(r.key));
