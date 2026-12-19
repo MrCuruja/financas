@@ -96,6 +96,7 @@ function renderRows(root,rows){
  }
 }
 function render(){const root=el("screen");root.replaceChildren();if(!data){add(root,"p","Use Carregar dados para abrir seu painel.");return}
+if(["home","accounts","cards"].includes(tab)&&data.accounts.some(a=>!a.syncNote||!a.connectionMs))add(root,"p","Atualização incompleta ou não confirmada. Confira os detalhes em Contas e Cartões.");
 if(tab==="home"){
 const grid=add(root,"div",undefined,"grid"),banks=(data.accounts||[]).filter(a=>a.type==="BANK"),valid=banks.length&&banks.every(a=>a.currencyCode==="BRL"&&Number.isFinite(a.balance));
 tile(grid,"Saldo bancário informado (última importação)",valid?money(banks.reduce((s,a)=>s+a.balance,0),"BRL"):"Consulte as contas");
@@ -120,8 +121,17 @@ if(!m.categories.length)add(chart,"p","Nenhuma despesa elegível neste mês.");
 for(const c of m.categories){row(chart,c.name,(100*c.cents/Math.max(1,m.expenses)).toFixed(1).replace(".",",")+"%",brl(c.cents));const b=add(chart,"div",undefined,"bar");add(b,"i").style.width=(100*c.cents/Math.max(1,m.expenses))+"%";}
 add(root,"p","O histórico começa em 01/12/2026. Créditos de cartão e pagamentos de fatura precisam de conciliação; não use o resultado parcial como saldo disponível.");
 }
-if((tab==="home"||tab==="accounts"||tab==="cards") && data.accounts.some(a=>!a.connectionMs))add(root,"p","Atualização bancária não confirmada para uma ou mais contas. Os saldos podem estar defasados.");
-if(tab==="accounts"||tab==="cards"){const p=panel(root,tab==="accounts"?"Contas bancárias":"Cartões de crédito");const arr=(data.accounts||[]).filter(a=>a.type===(tab==="accounts"?"BANK":"CREDIT"));for(const a of arr)row(p,accountName(a.key),tab==="cards"?"Saldo informado pela instituição (não equivale necessariamente à fatura)":(a.connectionMs?"Conexão atualizada em "+new Date(a.connectionMs).toLocaleString("pt-BR",{timeZone:"America/Maceio"}):"Saldo da última consulta • atualização não confirmada"),money(a.balance,a.currencyCode));if(!arr.length)add(p,"p","Nenhum registro disponível.");}
+
+if(tab==="accounts"||tab==="cards"){const p=panel(root,tab==="accounts"?"Contas bancárias":"Cartões de crédito");const arr=(data.accounts||[]).filter(a=>a.type===(tab==="accounts"?"BANK":"CREDIT"));for(const a of arr){
+const fmt=ms=>new Date(ms).toLocaleString("pt-BR",{timeZone:"America/Maceio"});
+const days=a.receivedDays||[],last=days.filter(d=>d<=todayISO()).pop();
+const details=[a.syncNote||"Aguardando nova consulta"];
+if(a.connectionMs)details.push("Conexão: "+fmt(a.connectionMs));
+if(a.providerMs)details.push("Registro da conta na Pluggy: "+fmt(a.providerMs));
+if(a.syncNote)details.push("Último lançamento recebido até hoje: "+(last?date(last):"nenhum desde 01/12/2026"));
+if(tab==="cards")details.push("O saldo pode diferir da fatura");
+row(p,accountName(a.key),details.join(" • "),money(a.balance,a.currencyCode));
+}if(!arr.length)add(p,"p","Nenhum registro disponível.");}
 if(tab==="transactions"){const p=panel(root,"Movimentações");const controls=add(p,"div",undefined,"filters"),search=add(controls,"input"),cat=add(controls,"select"),acc=add(controls,"select"),month=add(controls,"input"),period=add(controls,"select");period.setAttribute("aria-label","Período das movimentações");for(const [v,n] of [["current","Até hoje"],["future","Futuras"],["all","Todas as datas"]])period.add(new Option(n,v));search.placeholder="Buscar descrição";search.setAttribute("aria-label","Buscar descrição");month.type="month";month.setAttribute("aria-label","Mês");for(const [sel,opts,label] of [[cat,categoryOptions.map(c=>[c,c]),"Todas as categorias"],[acc,(data.accounts||[]).map(a=>[a.key,accountName(a.key)]),"Todas as contas"]]){sel.add(new Option(label,""));for(const [v,n] of opts)sel.add(new Option(n,v));}search.value=filters.search;cat.value=filters.cat;acc.value=filters.acc;month.value=filters.month;period.value=filters.period;const list=add(p,"div");const update=()=>{Object.assign(filters,{search:search.value,cat:cat.value,acc:acc.value,month:month.value,period:period.value});list.replaceChildren();renderRows(list,data.rows.filter(r=>(period.value==="all"||(period.value==="future"?isFuture(r):!isFuture(r)))&&(!cat.value||r.suggestedCategory===cat.value)&&(!acc.value||r.accountKey===acc.value)&&(!month.value||r.date?.startsWith(month.value))&&(r.description||"").toLocaleLowerCase("pt-BR").includes(search.value.toLocaleLowerCase("pt-BR"))).sort((a,b)=>period.value==="future"?String(a.date).localeCompare(String(b.date)):String(b.date).localeCompare(String(a.date))));};controls.addEventListener("input",update);update();}
 if(tab==="review"){const p=panel(root,"Central de revisão");add(p,"p","Selecione a categoria e toque em Concluir revisão para salvar e manter a movimentação nos cálculos elegíveis. Para transferências próprias ou pagamentos de fatura, use a conciliação específica.");if(Number.isInteger(data.learningRuleCount)){
  const learning=panel(root,"Aprendizado de categorias");
