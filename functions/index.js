@@ -39,6 +39,27 @@ const {onSchedule}=require("firebase-functions/v2/scheduler");
 const {logger}=require("firebase-functions");
 const {importIsCoolingDown}=require("./sync-policy");
 const importOptions={region:"us-central1",secrets:[clientId,clientSecret,itemIds,owner],maxInstances:1,minInstances:0,concurrency:1,timeoutSeconds:540};
+async function refreshConnection(key,id){
+  const url="https://api.pluggy.ai/items/"+encodeURIComponent(id);
+  async function call(method){
+    const res=await fetch(url,{method,headers:{"X-API-KEY":key,"Content-Type":"application/json"},
+      body:method==="PATCH"?"{}":undefined,redirect:"error",signal:AbortSignal.timeout(15000)});
+    if(!res.ok) throw Error("Refresh unavailable");
+    return res.json();
+  }
+  try{
+    const before=await call("GET");
+    let state=before.status==="UPDATING"?before:await call("PATCH");
+    const until=Date.now()+90000;
+    while(state.status==="UPDATING" && Date.now()<until){
+      await new Promise(resolve=>setTimeout(resolve,5000));
+      state=await call("GET");
+    }
+    const stamp=Date.parse(state.lastUpdatedAt);
+    if(state.status==="UPDATED" && Number.isFinite(stamp) && stamp>(Date.parse(before.lastUpdatedAt)||0)) return stamp;
+  }catch{ /* Keep importing the available snapshot with a visible warning. */ }
+  return null;
+}
 async function runBankImport(uid,source){
   const db=getFirestore(), ref=db.collection("finance_v2").doc(uid);
   const now=Date.now();
@@ -51,6 +72,7 @@ async function runBankImport(uid,source){
   try {
     const key=await authenticate(clientId.value().trim(),clientSecret.value().trim());
     const items=parseItems(itemIds.value());
+    const stamps=new Map(await Promise.all(items.map(async id=>[id,await refreshConnection(key,id)])));
     for(const item of items){
       for(const a of await accounts(key,item)){
         if(!["BANK","CREDIT"].includes(a.type)||typeof a.id!=="string") continue;
@@ -65,7 +87,7 @@ async function runBankImport(uid,source){
           for(const row of rows.slice(i,i+400)) batch.set(ref.collection("transactions").doc(docKey(accountKey,row.id)),row,{merge:true});
           await batch.commit();
         }
-        await ref.collection("accounts").doc(accountKey).set({name:typeof a.name==="string"?a.name.slice(0,150):"",type:a.type,subtype:a.subtype||null,balance:Number.isFinite(a.balance)?a.balance:null,currencyCode:a.currencyCode||null,updatedAtMs:Date.now()},{merge:true});
+        await ref.collection("accounts").doc(accountKey).set({name:typeof a.name==="string"?a.name.slice(0,150):"",type:a.type,subtype:a.subtype||null,connectionMs:stamps.get(item),balance:Number.isFinite(a.balance)?a.balance:null,currencyCode:a.currencyCode||null,updatedAtMs:Date.now()},{merge:true});
         count+=rows.length;accountCount++;
       }
     }
@@ -116,7 +138,7 @@ exports.reviewBankTransactions=onCall({region:"us-central1",secrets:[owner],maxI
  const decisionMap=new Map(decisions.docs.map(d=>[d.id,d.data()]));
  const accountSnap=await ref.collection("accounts").limit(101).get();
  if(accountSnap.size>100) throw new HttpsError("resource-exhausted","Limite de contas atingido.");
- const accountRows=accountSnap.docs.map(d=>{const a=d.data();return {key:d.id,name:a.name,type:a.type,balance:a.balance??null,currencyCode:a.currencyCode??null};});
+ const accountRows=accountSnap.docs.map(d=>{const a=d.data();return {key:d.id,name:a.name,type:a.type,connectionMs:a.connectionMs??null,balance:a.balance??null,currencyCode:a.currencyCode??null};});
  const categories=new Map();
  const prepared=rows.map(r=>{
    const c=reviewFields(r,decisionMap.get(r.key));
