@@ -41,19 +41,38 @@ const {importIsCoolingDown}=require("./sync-policy");
 const importOptions={region:"us-central1",secrets:[clientId,clientSecret,itemIds,owner],maxInstances:1,minInstances:0,concurrency:1,timeoutSeconds:540};
 async function refreshConnection(key,id){
   const url="https://api.pluggy.ai/items/"+encodeURIComponent(id);
-  async function call(method){
-    const res=await fetch(url,{method,headers:{"X-API-KEY":key,"Content-Type":"application/json"},
+  const reasons=new Map(Object.entries({
+    SANDBOX_CLIENT_ITEM_UPDATE_NOT_ALLOWED:"Plano permite atualizar apenas contas de teste",
+    CLIENT_PLAN_REAL_CONNECTORS_NOT_ALLOWED:"Plano sem acesso a bancos reais",
+    INVALID_PARAMETERS:"Parâmetros inválidos",
+    PARAMETERS_NOT_PROVIDED:"Conexão exige autenticação",
+    LAST_EXECUTION_HAD_LOGIN_ERROR:"Revise o acesso na Pluggy",
+    CONNECTOR_REQUIRED_PARAMETER_VALIDATION_ERROR:"Renove a autenticação na Pluggy",
+    TOO_MANY_CONSECUTIVE_LOGIN_FAILURES:"Aguarde antes de autenticar novamente",
+    TOO_MANY_CONSECUTIVE_ERRORS:"Consulte o suporte da Pluggy",
+    CLIENT_IS_UPDATING_BEFORE_ALLOWED_FREQUENCY:"Aguarde o intervalo definido pela Pluggy",
+    ITEM_ALREADY_UPDATING:"Atualização em andamento",
+    ITEM_IS_ALREADY_UPDATING:"Outra conexão em atualização"
+  }));
+  async function call(method,phase){
+    const res=await fetch(url,{method,headers:{"X-API-KEY":key,...(method==="PATCH"?{"Content-Type":"application/json"}:{})},
       body:method==="PATCH"?"{}":undefined,redirect:"error",signal:AbortSignal.timeout(15000)});
-    if(!res.ok) throw Object.assign(Error("Refresh unavailable"),{http:res.status});
+    if(!res.ok){
+      const body=await res.json().catch(()=>null);
+      const code=body?.codeDescription;
+      if(method==="PATCH"&&code==="ITEM_ALREADY_UPDATING") return {status:"UPDATING"};
+      const reason=reasons.has(code)?reasons.get(code)+" ("+code+")":"Consulte a conexão no painel da Pluggy";
+      throw Object.assign(Error("Refresh unavailable"),{note:phase+" • HTTP "+res.status+" • "+reason});
+    }
     return res.json();
   }
   try{
-    const before=await call("GET");
-    let state=before.status==="UPDATING"?before:await call("PATCH");
+    const before=await call("GET","Consulta inicial");
+    let state=before.status==="UPDATING"?before:await call("PATCH","Pedido de atualização");
     const until=Date.now()+90000;
     while(state.status==="UPDATING" && Date.now()<until){
       await new Promise(resolve=>setTimeout(resolve,5000));
-      state=await call("GET");
+      state=await call("GET","Verificação após pedido");
     }
     const stamp=Date.parse(state.lastUpdatedAt);
     if(state.executionStatus==="PARTIAL_SUCCESS") return {syncNote:"Coleta parcial na Pluggy"};
@@ -62,7 +81,7 @@ async function refreshConnection(key,id){
     if(state.status==="UPDATED" && state.executionStatus==="SUCCESS" && Number.isFinite(stamp) && stamp>(Date.parse(before.lastUpdatedAt)||0)) return {connectionMs:stamp,syncNote:"Sincronização concluída"};
     return {syncNote:"Sem confirmação de nova coleta"};
   }catch(e){
-    return {syncNote:e.http?"Consulta recusada pela Pluggy (HTTP "+e.http+")":"Sem resposta da Pluggy"};
+    return {syncNote:e.note||"Sem resposta da Pluggy"};
   }
 }
 async function runBankImport(uid,source){
