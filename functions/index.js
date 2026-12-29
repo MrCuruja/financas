@@ -39,7 +39,16 @@ const {onSchedule}=require("firebase-functions/v2/scheduler");
 const {logger}=require("firebase-functions");
 const {importIsCoolingDown}=require("./sync-policy");
 const importOptions={region:"us-central1",secrets:[clientId,clientSecret,itemIds,owner],maxInstances:1,minInstances:0,concurrency:1,timeoutSeconds:540};
-async function refreshConnection(key,id){
+async function refreshConnection(key,id,passport=false){
+  function readPassport(item){
+    const stamp=Date.parse(item.lastUpdatedAt);
+    const ok=item.status==="UPDATED"&&item.executionStatus==="SUCCESS"&&Number.isFinite(stamp);
+    const message=ok?"coleta diária, sem atualização sob demanda":
+      item.executionStatus==="PARTIAL_SUCCESS"?"coleta parcial":
+      item.status==="UPDATING"?"coleta em andamento":
+      ["LOGIN_ERROR","WAITING_USER_INPUT"].includes(item.status)?"verifique o acesso no Passport":"coleta não confirmada";
+    return {passport:true,connectionMs:ok?stamp:null,syncNote:"Pluggy Passport • "+message};
+  }
   const url="https://api.pluggy.ai/items/"+encodeURIComponent(id);
   const reasons=new Map(Object.entries({
     SANDBOX_CLIENT_ITEM_UPDATE_NOT_ALLOWED:"Plano permite atualizar apenas contas de teste",
@@ -60,15 +69,18 @@ async function refreshConnection(key,id){
     if(!res.ok){
       const body=await res.json().catch(()=>null);
       const code=body?.codeDescription;
+      if(method==="PATCH" && code==="MEU_PLUGGY_ITEM_UPDATE_NOT_ALLOWED") return null;
       if(method==="PATCH"&&code==="ITEM_ALREADY_UPDATING") return {status:"UPDATING"};
-      const reason=reasons.has(code)?reasons.get(code)+" ("+code+")":"Consulte a conexão no painel da Pluggy";
+      const reason=reasons.has(code)?reasons.get(code)+" ("+code+")":"Consulte a conexão no painel da Pluggy"+(typeof code==="string"&&/^[A-Z]+(?:_[A-Z]+){2,12}$/.test(code)&&code.length<=90?" ("+code+")":"");
       throw Object.assign(Error("Refresh unavailable"),{note:phase+" • HTTP "+res.status+" • "+reason});
     }
     return res.json();
   }
   try{
     const before=await call("GET","Consulta inicial");
+    if(passport || /^meu\s*pluggy$/i.test(before.connector?.name||"")) return readPassport(before);
     let state=before.status==="UPDATING"?before:await call("PATCH","Pedido de atualização");
+    if(state===null) return readPassport(before);
     const until=Date.now()+90000;
     while(state.status==="UPDATING" && Date.now()<until){
       await new Promise(resolve=>setTimeout(resolve,5000));
@@ -87,16 +99,18 @@ async function refreshConnection(key,id){
 async function runBankImport(uid,source){
   const db=getFirestore(), ref=db.collection("finance_v2").doc(uid);
   const now=Date.now();
-  await db.runTransaction(async tx=>{
+  const knownPassport=await db.runTransaction(async tx=>{
     const snap=await tx.get(ref);
     if(importIsCoolingDown(snap.data(),now)) throw new HttpsError("resource-exhausted","Aguarde dez minutos");
     tx.set(ref,{lastImportAttemptMs:now,importStatus:"running",lastImportAttemptSource:source},{merge:true});
+    return new Set(snap.data()?.passportConnections||[]);
   });
   let count=0,accountCount=0;
   try {
     const key=await authenticate(clientId.value().trim(),clientSecret.value().trim());
     const items=parseItems(itemIds.value());
-    const stamps=new Map(await Promise.all(items.map(async id=>[id,await refreshConnection(key,id)])));
+    const stamps=new Map(await Promise.all(items.map(async id=>[id,await refreshConnection(key,id,knownPassport.has(docKey(id)))])));
+    const passportConnections=items.filter(id=>knownPassport.has(docKey(id))||stamps.get(id).passport).map(id=>docKey(id));
     for(const item of items){
       for(const a of await accounts(key,item)){
         if(!["BANK","CREDIT"].includes(a.type)||typeof a.id!=="string") continue;
@@ -115,7 +129,7 @@ async function runBankImport(uid,source){
         count+=rows.length;accountCount++;
       }
     }
-    await ref.set({importStatus:"complete",lastImportCompletedMs:Date.now(),lastImportCount:count,lastImportSource:source},{merge:true});
+    await ref.set({passportConnections,importStatus:"complete",lastImportCompletedMs:Date.now(),lastImportCount:count,lastImportSource:source},{merge:true});
     return {accounts:accountCount,transactions:count,from:START};
   }catch(e){
     await ref.set({importStatus:"failed"},{merge:true});
